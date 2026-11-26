@@ -43,6 +43,22 @@ function check(label, ok, detail) {
   log(`${ok ? "PASS" : "FAIL"}: ${label}${detail === undefined ? "" : ` :: ${detail}`}`);
 }
 
+/**
+ * What the default configuration should write, read from the live store rather than assumed.
+ * The store is the user's own: its `base` may carry a theme or a tool list of its own (a snapshot
+ * captured while a strict profile was active does), and a `default` profile may override them. A
+ * test that assumed base defines nothing failed on such a store while the extension was correct.
+ */
+function defaultConfigurationExpectations() {
+  const store = readStore();
+  const base = store.base ?? {};
+  const profile = store.profiles?.["default"] ?? {};
+  return {
+    theme: profile.theme ?? base.theme,
+    tools: profile.tools ?? base.defaultTools,
+  };
+}
+
 function readSettings() {
   try {
     return JSON.parse(readFileSync(settingsPath, "utf8"));
@@ -107,6 +123,14 @@ function unexpectedlyDisabled(settings, expected = []) {
 function resolvesToRepoRoot(source) {
   if (source.startsWith("npm:") || source.startsWith("git:")) return false;
   return resolve(isAbsolute(source) ? source : join(agentDir, source)) === repoRoot;
+}
+
+/** This same extension installed another way (npm, git, or a different checkout). */
+function isSelfPackageCopy(source) {
+  if (source.length === 0) return false;
+  const root = packageInstallRoot(source);
+  const name = root.slice(root.lastIndexOf("/") + 1);
+  return name === "pi-switch-profile" || name === "pi-switch-config";
 }
 
 /** pi's install root for a package source, mirroring DefaultPackageManager. */
@@ -210,7 +234,7 @@ function cleanTestResidue() {
         else delete profile.exclude[kind];
       }
       if (profile.exclude !== undefined && Object.keys(profile.exclude).length === 0) delete profile.exclude;
-      if (Array.isArray(profile.extensions) && profile.extensions.every((term) => String(term).includes(PROBE_FILE_NAME))) {
+      if (Array.isArray(profile.extensions) && profile.extensions.length > 0 && profile.extensions.every((term) => String(term).includes(PROBE_FILE_NAME))) {
         delete profile.extensions;
         changed = true;
       }
@@ -293,7 +317,14 @@ async function main() {
   // or every count in the run is off by one.
   const beforePackages = before.packages ?? [];
   const alreadyInstalled = beforePackages.some((entry) => resolvesToRepoRoot(packageSourceOf(entry)));
-  const installed = { ...before, packages: alreadyInstalled ? [...beforePackages] : [...beforePackages, repoRoot] };
+  // The same extension under two source forms loads two instances, and pi then registers the
+  // command as `switch:1` / `switch:2`: `/switch` is not registered, every package count is off by
+  // one, and zen keeps both copies enabled because self-preservation applies to each. Drop the
+  // other copies for the run; the settings backup puts them back afterwards.
+  const installed = {
+    ...before,
+    packages: alreadyInstalled ? [...beforePackages] : [...beforePackages.filter((entry) => !isSelfPackageCopy(packageSourceOf(entry))), repoRoot],
+  };
   writeFileSync(settingsPath, `${JSON.stringify(installed, null, 2)}\n`, "utf8");
   // revertSession defaults to "start", and a start revert would rewrite the run's own
   // baseline before the first command. Turn it off for the first session and re-arm it
@@ -524,7 +555,7 @@ async function main() {
         && JSON.stringify((restored.packages ?? []).map(packageSourceOf).sort()) === JSON.stringify((installed.packages ?? []).map(packageSourceOf).sort()),
       (restored.packages ?? []).map(packageSourceOf),
     );
-    check("base restores the theme", restored.theme === before.theme, restored.theme);
+    check("base restores the theme", restored.theme === (readStore().base?.theme ?? before.theme), { written: restored.theme, baseTheme: readStore().base?.theme });
 
     await runSlash("/switch refresh");
     check("refresh reports a new base snapshot", lastNotification((text) => text.includes("base snapshot updated")) !== undefined, notifications.slice(-1)[0]);
@@ -551,8 +582,9 @@ async function main() {
       (afterDefault.packages ?? []).length === (installed.packages ?? []).length && unexpectedlyDisabled(afterDefault).length === 0,
       JSON.stringify(afterDefault.packages ?? []).slice(0, 300),
     );
-    check("default drops the zen tool list", afterDefault.defaultTools === undefined, JSON.stringify(afterDefault.defaultTools));
-    check("default restores the base theme", afterDefault.theme === before.theme, afterDefault.theme);
+    const onDefault = defaultConfigurationExpectations();
+    check("default drops the zen tool list", afterDefault.defaultTools === onDefault.tools, { written: afterDefault.defaultTools, expected: onDefault.tools });
+    check("default restores the base theme", afterDefault.theme === (onDefault.theme ?? before.theme), { written: afterDefault.theme, expected: onDefault.theme ?? before.theme });
 
     const commandsDefault = await send({ type: "get_commands" }, 120_000);
     const defaultNames = (commandsDefault.data?.commands ?? []).map((command) => command.name);
@@ -783,12 +815,13 @@ async function main() {
     check("pi shut down cleanly when stdin closed", first !== undefined && first.code === 0, JSON.stringify(first));
 
     const afterQuit = readSettings();
+    const onQuit = defaultConfigurationExpectations();
     check(
       "closing the session reverted to the default configuration",
-      afterQuit.theme === before.theme
+      afterQuit.theme === (onQuit.theme ?? before.theme)
         && (afterQuit.packages ?? []).length === (installed.packages ?? []).length
         && unexpectedlyDisabled(afterQuit).length === 0
-        && afterQuit.defaultTools === undefined,
+        && afterQuit.defaultTools === onQuit.tools,
       { theme: afterQuit.theme, defaultTools: afterQuit.defaultTools, packages: (afterQuit.packages ?? []).length },
     );
 
@@ -848,10 +881,11 @@ async function main() {
     );
     check("a new session reverts settings left on a profile", restoredAtStart, notifications.slice(-2).join(" | "));
     const afterStart = readSettings();
+    const onStart = defaultConfigurationExpectations();
     check(
       "the start revert put the default configuration back",
-      afterStart.theme === before.theme
-        && afterStart.defaultTools === undefined
+      afterStart.theme === (onStart.theme ?? before.theme)
+        && afterStart.defaultTools === onStart.tools
         && unexpectedlyDisabled(afterStart).length === 0,
       { theme: afterStart.theme, defaultTools: afterStart.defaultTools, packages: (afterStart.packages ?? []).length },
     );

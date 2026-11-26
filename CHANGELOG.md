@@ -13,6 +13,18 @@ All notable changes to pi-switch-profile are documented here.
   theme, model, thinking level, tools, or resource policy - so every profile that inherits base lost those
   values, and `planSessionRevert` silently had no default configuration to go back to. Refresh now refuses,
   says the settings file could not be read, and reports what the base still holds.
+- `scripts/live-test.mjs` no longer deletes a profile's deliberate empty whitelist. The residue cleaner
+  removed `profile.extensions` when every term in it named the probe extension, and `[].every()` is
+  vacuously true, so a profile declaring `"extensions": []` lost that declaration while the run reported
+  "restored the original profile store".
+- `scripts/live-test.mjs` installs one copy of the extension. With `npm:pi-switch-profile` already in
+  `settings.json`, adding the checkout loaded the extension twice and pi registered the command as
+  `switch:1` / `switch:2`, so `/switch registered` failed and every package count was off by one. Other
+  copies of the same package are dropped for the run and restored with the settings backup.
+- `scripts/live-test.mjs` reads the default configuration's expected `theme` and `defaultTools` from the
+  live store's `base` and `default` profile instead of assuming the snapshot defines neither. A base
+  captured while a strict profile was active carries both, and four checks failed against such a store
+  while the extension behaved correctly.
 
 ### Added
 
