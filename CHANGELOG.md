@@ -4,6 +4,18 @@ All notable changes to pi-switch-profile are documented here.
 
 ## Unreleased
 
+## 0.2.3
+
+### Fixed
+
+- `scripts/verify-installed.mjs` accepts any ANSI colour on the footer label. The check required a 24-bit
+  truecolor escape (`ESC[38;2;`), but pi core never paints the status row truecolor - its only `38;2;` emitters
+  are the HTML exporter and the 3D easter egg - so the colour comes from whatever theme stack the session
+  loaded. A box whose theme stack emits 256-color SGR failed the check with a byte-identical install: the Mac
+  mini (pi 1.4.0, label `[zen]` painted 256-color) reported 4/5 while the MacBook (truecolor) reported 5/5.
+  The check now passes for truecolor, 256-color, or 16-color output and reports which form appeared
+  (`colorForm` in the detail), so a genuinely unstyled row still fails loudly.
+
 ## 0.2.2
 
 ### Fixed

@@ -75,12 +75,24 @@ try {
 
 	// setStatus keys are per-extension; pi-lens also writes a status row, and every colored row
 	// contains "[" inside its ANSI escape, so select by key and strip the escapes before matching.
+	// pi core itself never paints the status row truecolor (its only `38;2;` emitters are the HTML
+	// exporter and the 3D easter egg), so the color comes from whatever theme stack the session
+	// loaded. A box without a truecolor theme extension still colors the row with 16/256-color
+	// ANSI, which is the same guarantee, so accept any SGR colour and report which form appeared.
 	const status = statusUpdates.find((entry) => entry.key.includes("switch"));
-	const plain = (status?.text ?? "").replace(/\u001b\[[0-9;]*m/g, "");
+	const raw = status?.text ?? "";
+	const plain = raw.replace(/\u001b\[[0-9;]*m/g, "");
+	const colorForm = /\u001b\[38;2;/.test(raw)
+		? "truecolor"
+		: /\u001b\[38;5;/.test(raw)
+			? "256-color"
+			: /\u001b\[[0-9;]*m/.test(raw)
+				? "16-color"
+				: "none";
 	check(
-		"footer label is [profile] in theme colors",
-		/\[[^\]]*\]/.test(plain) && /\u001b\[38;2;/.test(status?.text ?? ""),
-		JSON.stringify({ key: status?.key ?? null, plain }),
+		"footer label is [profile] and pi colors it",
+		/\[[^\]]*\]/.test(plain) && colorForm !== "none",
+		JSON.stringify({ key: status?.key ?? null, plain, colorForm }),
 	);
 
 	child.stdin.end();
