@@ -40,7 +40,15 @@ function log(message) {
 
 function check(label, ok, detail) {
   results.push({ label, ok });
-  log(`${ok ? "PASS" : "FAIL"}: ${label}${detail === undefined ? "" : ` :: ${detail}`}`);
+  // A detail is often the pair of values that disagreed; String() would print `[object Object]`
+  // and the failure would say nothing.
+  const shown = detail === undefined ? "" : ` :: ${typeof detail === "object" ? JSON.stringify(detail) : String(detail)}`;
+  log(`${ok ? "PASS" : "FAIL"}: ${label}${shown}`);
+}
+
+/** Settings values are JSON, so arrays compare by content, never by identity. */
+function sameValue(a, b) {
+  return JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 }
 
 /**
@@ -583,7 +591,7 @@ async function main() {
       JSON.stringify(afterDefault.packages ?? []).slice(0, 300),
     );
     const onDefault = defaultConfigurationExpectations();
-    check("default drops the zen tool list", afterDefault.defaultTools === onDefault.tools, { written: afterDefault.defaultTools, expected: onDefault.tools });
+    check("default drops the zen tool list", sameValue(afterDefault.defaultTools, onDefault.tools), { written: afterDefault.defaultTools, expected: onDefault.tools });
     check("default restores the base theme", afterDefault.theme === (onDefault.theme ?? before.theme), { written: afterDefault.theme, expected: onDefault.theme ?? before.theme });
 
     const commandsDefault = await send({ type: "get_commands" }, 120_000);
@@ -821,8 +829,8 @@ async function main() {
       afterQuit.theme === (onQuit.theme ?? before.theme)
         && (afterQuit.packages ?? []).length === (installed.packages ?? []).length
         && unexpectedlyDisabled(afterQuit).length === 0
-        && afterQuit.defaultTools === onQuit.tools,
-      { theme: afterQuit.theme, defaultTools: afterQuit.defaultTools, packages: (afterQuit.packages ?? []).length },
+        && sameValue(afterQuit.defaultTools, onQuit.tools),
+      { theme: afterQuit.theme, defaultTools: afterQuit.defaultTools, expectedTools: onQuit.tools, packages: (afterQuit.packages ?? []).length },
     );
 
     const storeAfterQuit = readStore();
@@ -885,9 +893,9 @@ async function main() {
     check(
       "the start revert put the default configuration back",
       afterStart.theme === (onStart.theme ?? before.theme)
-        && afterStart.defaultTools === onStart.tools
+        && sameValue(afterStart.defaultTools, onStart.tools)
         && unexpectedlyDisabled(afterStart).length === 0,
-      { theme: afterStart.theme, defaultTools: afterStart.defaultTools, packages: (afterStart.packages ?? []).length },
+      { theme: afterStart.theme, defaultTools: afterStart.defaultTools, expectedTools: onStart.tools, packages: (afterStart.packages ?? []).length },
     );
     check("the start revert recorded the profile it returned to", readStore().activeProfile === "default", readStore().activeProfile);
     check("the start revert left no notice for a later session", readStore().revertedOnQuit === undefined, readStore().revertedOnQuit);
