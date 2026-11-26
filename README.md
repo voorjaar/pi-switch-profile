@@ -49,12 +49,12 @@ If you edit `settings.json` by hand, run `/reload` afterwards.
 | `/switch list` | Same as `/switch` |
 | `/switch show <profile>` | Show the resolved profile and the diff against the current configuration, changing nothing |
 | `/switch save <profile>` | Capture the current configuration as a new profile |
-| `/switch refresh` | Re-capture the base snapshot from `settings.json` (do this after installing a package by hand) |
+| `/switch refresh` | Re-capture the base snapshot from `settings.json` (do this after installing a package by hand), and report what that snapshot can load |
 | `/switch restore` | Undo the last switch (the record lives in `~/.pi/agent/pi-switch-undo.json`) |
 | `/switch install <target> [--only <profiles>] [--kind <kind>]` | Add a package, or retarget a resource so only the named profiles may load it |
 | `/switch revert-session <start\|end\|off\|status>` | When the session returns to the default configuration (default: `start`) |
 | `/switch delete <profile>` | Remove a profile |
-| `/switch doctor` | Show what the live session actually has: model, thinking level, active and configured tools, and whether settings match the active profile |
+| `/switch doctor` | Show what the live session actually has: model, thinking level, active and configured tools, how many auto-discovered resources are enabled, and whether settings match the active profile |
 | `/switch help` | List the subcommands |
 
 Profiles are also slash-command arguments: type `/switch` with a trailing space and press Tab to list them.
@@ -122,7 +122,15 @@ match, and the skills, prompts, and themes it does not mention are switched off 
 a list of what you want, not a list of what to exclude.
 
 Two profiles are the exception because they mean "everything you have": `base`, and a `default` you
-gave no resource overrides to. That is why `/switch default` still turns everything back on.
+gave no resource overrides to. That is why `/switch default` still turns everything back on. Declaring
+any one resource key on `default` - even `"themes": []`, which a `theme` setting mostly overrides -
+drops it out of that pair, and it starts from nothing like every other profile.
+
+Because a kind switched off by omission is invisible until a session has no skills in it, every report
+says what it costs: `/switch <profile>`, `/switch show <profile>`, `/switch list`, and the summary of a
+switch carry a note per collapsed kind - *profile "default" declares themes, so skills starts from
+nothing: 0 of 35 auto-discovered skills will load* - and `/switch doctor` prints the live counts under
+`Auto-discovered resources:`. A kind the profile declares as `[]` is intent, so it is not reported.
 
 - Terms are matched against the resources pi auto-discovers: `~/.pi/agent/extensions|skills|prompts|themes`,
   `~/.agents/skills`, and the project's `.pi/` equivalents. A skill is matched by its directory name
@@ -211,7 +219,7 @@ which is why the undo record for an install also stores the profiles.
 `base` is the snapshot of `settings.json` that every profile overlays. Capture it while no profile is active:
 
 - `/switch save my-setup` records the current configuration as a profile you can return to. Profile names must be typeable as `/switch <name>`, so `base` and the subcommand names (`list`, `show`, `save`, `delete`, `refresh`, `restore`, `install`, `revert-session`, `doctor`, `help`) are reserved.
-- `/switch refresh` re-reads `settings.json` into `base`. Run it when you want the *enablement* snapshot to follow what `pi config` currently says.
+- `/switch refresh` re-reads `settings.json` into `base`. Run it when you want the *enablement* snapshot to follow what `pi config` currently says. It reports what the snapshot can load (`skills: 35 of 35 auto-discovered enabled`) and warns when a kind is 0 of N: refreshing while a filtered profile is active captures that profile's filters, so write the settings you want first and refresh after. A settings file that is missing, empty, or not valid JSON is refused - capturing it would replace a real snapshot with an empty one while reporting success.
 
 ### What a switch writes
 
@@ -272,9 +280,11 @@ npm run check                # type-check
 ```
 
 `selftest.ts` imports `extensions/switch.ts` directly with `node --experimental-strip-types`, so it needs no
-pi runtime: the extension imports pi types only. `npm run check` resolves those types through `tsconfig.json`
-`paths`, which point at an installed pi release (`~/.pi/agent/install/releases/<version>/node_modules/...`) —
-pi supplies those packages to extensions, so they are `peerDependencies`, deliberately not `dependencies`.
+pi runtime: the extension imports pi types only. Those types come from the pi you actually run:
+`@earendil-works/pi-coding-agent` is a dev dependency, and `npm run check` generates `tsconfig.generated.json`
+(`scripts/sync-tsconfig.mjs`) pointing at the newest release install under `~/.pi/agent/install/releases/`, so
+the check works on any box instead of one developer's absolute paths. For consumers they stay
+`peerDependencies` — pi supplies those packages to extensions — and are deliberately not `dependencies`.
 
 `scripts/live-test.mjs` installs this package into a backed-up `~/.pi/agent/settings.json`, runs a real pi in
 RPC mode, switches to `zen`, checks the file and the reloaded session (registered commands, active tools, tools

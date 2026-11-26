@@ -4,6 +4,41 @@ All notable changes to pi-switch-profile are documented here.
 
 ## Unreleased
 
+## 0.2.2
+
+### Fixed
+
+- `/switch refresh` no longer wipes the base snapshot when `settings.json` cannot be read. A missing, empty,
+  or unparseable settings file captured `{}` as the base and still reported success, and `{}` carries no
+  theme, model, thinking level, tools, or resource policy - so every profile that inherits base lost those
+  values, and `planSessionRevert` silently had no default configuration to go back to. Refresh now refuses,
+  says the settings file could not be read, and reports what the base still holds.
+
+### Added
+
+- Profiles say when they switch a resource kind off by omission. A whitelist profile starts from nothing, so
+  a profile written to pick a theme (`themes`, the one key a `theme` setting mostly overrides) used to lose
+  every skill, extension, and prompt template with nothing saying so - the symptom was a session with no
+  skills in it. `/switch <profile>`, `/switch show <profile>`, `/switch list`, and the switch summary now
+  carry a note per collapsed kind: *profile "default" declares themes, so skills starts from nothing: 0 of 35
+  auto-discovered skills will load*. An empty whitelist the profile actually declares (`zen`) is intent and
+  is not reported.
+- The same note for the other way the hole opens: when the base snapshot was captured from a filtered
+  `settings.json`, every profile that inherits it loads none of that kind, and the note says to write the
+  settings first and refresh again.
+- `/switch refresh` reports what the snapshot it just took can actually load - one line per resource kind,
+  `skills: 35 of 35 auto-discovered enabled` - and warns when a kind is 0 of N, because refreshing a filtered
+  `settings.json` re-captures the filter instead of curing it.
+- `/switch doctor` reports the same counts for the live settings, under `Auto-discovered resources:`.
+- `scripts/sync-tsconfig.mjs`: `npm run check` now resolves pi's own types from the release install on the
+  machine running it (`tsconfig.generated.json`, gitignored) instead of absolute paths from one developer's
+  home directory, which failed on every other box. `@earendil-works/pi-coding-agent` is a dev dependency too,
+  so editors and language servers resolve the extension API.
+
+### Changed
+
+- The heading for these reports is `Notes:` rather than `Theme availability:`, since it covers more than themes.
+
 ## 0.2.1
 
 ### Changed

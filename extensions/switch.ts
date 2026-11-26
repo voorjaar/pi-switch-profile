@@ -617,6 +617,36 @@ export function captureResourceWhitelist(kind: ResourceKind, filters: string[] |
   return terms.sort();
 }
 
+/** How much of one auto-discovered resource kind a filter list actually leaves loadable. */
+export interface ResourceCoverage {
+  kind: ResourceKind;
+  discovered: number;
+  enabled: number;
+}
+
+/**
+ * Count what a settings filter list leaves enabled over the resources pi auto-discovers.
+ * A kind with candidates but no enabled one is the shape of a broken profile: nothing errors,
+ * the resources are simply not there in the session.
+ */
+export function describeResourceCoverage(settings: ManagedSettings, candidates: ResourceCandidate[]): ResourceCoverage[] {
+  return RESOURCE_KINDS.map((kind) => {
+    const ofKind = candidates.filter((candidate) => candidate.kind === kind);
+    return {
+      kind,
+      discovered: ofKind.length,
+      enabled: ofKind.filter((candidate) => resourceFiltersAllow(candidate.rel, settings[kind])).length,
+    };
+  });
+}
+
+/** One compact line per kind that has anything discovered. */
+export function coverageLines(coverage: ResourceCoverage[]): string[] {
+  return coverage
+    .filter(({ discovered }) => discovered > 0)
+    .map(({ kind, discovered, enabled }) => `${kind}: ${enabled} of ${discovered} auto-discovered enabled${enabled === 0 ? " (none will load)" : ""}`);
+}
+
 /**
  * A profile list written under the older filter semantics (`!pattern`, `+path`, `-path`)
  * becomes a whitelist: the force-includes and plain entries are what it was keeping, and a
@@ -1091,11 +1121,13 @@ export function buildProfileSettings(
   // everything the snapshot has.
   const candidates = options.cwd !== undefined ? collectResourceCandidates(options.settingsBaseDir, options.cwd) : [];
   const baseline = options.profileName === undefined || isBaselineProfile(options.profileName, profile);
+  const collapsedKinds: ResourceKind[] = [];
   for (const kind of RESOURCE_KINDS) {
     const whitelist = profile[kind];
     const exclude = profile.exclude?.[kind] ?? [];
     if (whitelist === undefined && exclude.length === 0) {
       next[kind] = baseline ? base[kind] : buildResourceSetting(kind, [], candidates);
+      if (!baseline) collapsedKinds.push(kind);
       continue;
     }
     if (whitelist === undefined) {
@@ -1104,6 +1136,31 @@ export function buildProfileSettings(
       continue;
     }
     next[kind] = buildResourceSetting(kind, whitelist, candidates, { exclude });
+  }
+  // A whitelist profile starts from nothing, so the kinds it does not mention are not "left
+  // alone" - they are switched off. A profile written to pick a theme (`themes`, the one key
+  // that a `theme` setting mostly overrides) then silently loses every skill, extension, and
+  // prompt template, and nothing reports it until a session starts with no skills in it.
+  if (collapsedKinds.length > 0) {
+    const declared = RESOURCE_KINDS.filter((kind) => profile[kind] !== undefined || (profile.exclude?.[kind]?.length ?? 0) > 0);
+    for (const kind of collapsedKinds) {
+      const discovered = candidates.filter((candidate) => candidate.kind === kind).length;
+      if (discovered === 0) continue;
+      options.notes?.push(
+        `profile "${options.profileName ?? "profile"}" declares ${declared.join(", ") || "nothing"}, so ${kind} starts from nothing: 0 of ${discovered} auto-discovered ${kind} will load`,
+      );
+    }
+  }
+  // The other way the same hole opens: a base snapshot captured from a filtered settings.json
+  // denies the whole auto-discovered tree to every profile that inherits it, and `/switch
+  // refresh` re-captures that state instead of curing it.
+  if (baseline) {
+    for (const { kind, discovered, enabled } of describeResourceCoverage(next, candidates)) {
+      if (discovered === 0 || enabled > 0) continue;
+      options.notes?.push(
+        `the base snapshot loads 0 of ${discovered} auto-discovered ${kind}: it was captured with ${kind} denied. Write the settings you want, then /switch refresh`,
+      );
+    }
   }
   next.theme = selectedTheme;
   // The selected theme outranks the resource policy that would otherwise switch it off.
@@ -1597,7 +1654,7 @@ async function showProfile(
     "",
     "Resolved configuration:",
     ...summarizeSettings(nextSettings),
-    ...(showNotes.length > 0 ? ["", "Theme availability:", ...showNotes.map((note) => `  ${note}`)] : []),
+    ...(showNotes.length > 0 ? ["", "Notes:", ...showNotes.map((note) => `  ${note}`)] : []),
     "",
     "Changes vs current:",
     ...(changes.length > 0 ? changes.map((change) => `  ${change}`) : ["  (none)"]),
@@ -1693,7 +1750,7 @@ function handleList(env: SwitchEnv): void {
       ...drift.changes.map((change) => `  ${change}`),
     );
   }
-  if (listNotes.length > 0) lines.push("", "Theme availability:", ...listNotes.map((note) => `  ${note}`));
+  if (listNotes.length > 0) lines.push("", "Notes:", ...listNotes.map((note) => `  ${note}`));
   showLong(ctx, lines);
 }
 
@@ -1717,18 +1774,57 @@ function handleDoctor(env: SwitchEnv): void {
   } else if (store.activeProfile !== undefined) {
     lines.push("", `Settings match profile "${store.activeProfile}".`);
   }
-  if (doctorNotes.length > 0) lines.push("", "Theme availability:", ...doctorNotes.map((note) => `  ${note}`));
+  if (doctorNotes.length > 0) lines.push("", "Notes:", ...doctorNotes.map((note) => `  ${note}`));
+  // The counts are what make a profile that loads nothing visible without starting a session and
+  // noticing the skills are gone.
+  const coverage = coverageLines(describeResourceCoverage(currentSettings, collectResourceCandidates(env.agentDir, env.ctx.cwd)));
+  if (coverage.length > 0) lines.push("", "Auto-discovered resources:", ...coverage.map((line) => `  ${line}`));
   showLong(ctx, lines);
+}
+
+/**
+ * What `/switch refresh` should do with the settings it just read. An unreadable, empty, or
+ * missing settings.json is not a configuration to capture: taking it would replace a real
+ * snapshot with `{}` - which silently drops the theme, model, thinking level, tools, and resource
+ * policy every profile inherits - while the command still reported success.
+ */
+export function planRefresh(currentSettings: ManagedSettings, base: ManagedSettings): { settings?: ManagedSettings; error?: string } {
+  if (Object.keys(currentSettings).length === 0) {
+    return {
+      error: `${SETTINGS_FILE_NAME} is missing, empty, or not valid JSON, so there is nothing to capture. Base snapshot left as it was (${Object.keys(base).length} keys).`,
+    };
+  }
+  return { settings: currentSettings };
 }
 
 function handleRefresh(env: SwitchEnv): void {
   const { ctx, store, currentSettings } = env;
-  store.base = currentSettings;
-  if (store.activeProfile !== undefined) {
-    ctx.ui.notify(`/switch: base captured while profile "${store.activeProfile}" is active; switch back first for a clean base`, "warning");
+  const plan = planRefresh(currentSettings, store.base);
+  if (plan.error !== undefined) {
+    ctx.ui.notify(`/switch refresh: ${plan.error}`, "error");
+    return;
   }
+  const fromProfile = store.activeProfile;
+  store.base = plan.settings ?? currentSettings;
   saveStore(store, env.agentDir);
-  ctx.ui.notify("/switch refresh: base snapshot updated from settings.json", "info");
+  const coverage = describeResourceCoverage(store.base, collectResourceCandidates(env.agentDir, ctx.cwd));
+  const dead = coverage.filter(({ discovered, enabled }) => discovered > 0 && enabled === 0);
+  if (fromProfile !== undefined) {
+    ctx.ui.notify(
+      `/switch: base captured while profile "${fromProfile}" is active - that profile's filters are now part of the base every profile overlays`,
+      "warning",
+    );
+  }
+  const lines = [
+    "/switch refresh: base snapshot updated from settings.json",
+    ...coverageLines(coverage),
+    ...(dead.length > 0
+      ? [
+          `refreshing a filtered settings.json re-captures the filter: ${dead.map(({ kind, discovered }) => `${kind} 0/${discovered}`).join(", ")}. Write the settings you want first, then refresh again.`,
+        ]
+      : []),
+  ];
+  ctx.ui.notify(lines.join("\n"), "info");
 }
 
 /**

@@ -16,8 +16,10 @@ import {
   captureManagedSettings,
   captureResourceWhitelist,
   collectResourceCandidates,
+  coverageLines,
   customThemeFileExists,
   defaultConfiguration,
+  describeResourceCoverage,
   excludeTermToPatterns,
   diffSettings,
   detectDrift,
@@ -44,6 +46,7 @@ import {
   type ManagedSettings,
   type PackageFilter,
   type PackageSource,
+  type ResourceCandidate,
   packageInstallDir,
   packageThemeFiles,
   type Profile,
@@ -52,6 +55,7 @@ import {
   packageSourceMatches,
   parseModelSpec,
   parseInstallArgs,
+  planRefresh,
   profileFromSettings,
   profilesExtending,
   restoreActiveProfile,
@@ -480,6 +484,49 @@ check(
   (defaultExcluding.extensions ?? []).includes("!**/review*") === true,
   defaultExcluding.extensions,
 );
+
+/* ---------------- what a profile actually leaves loadable ---------------- */
+
+// The reported failure mode: a `default` written to pick a theme stops being a baseline profile,
+// so every kind it did not mention is switched off - and nothing used to say so.
+const themeOnlyNotes: string[] = [];
+const themeOnlyDefault = buildProfileSettings(base, { themes: [], theme: "github-dark-default" }, { ...whitelistOptions, profileName: "default", notes: themeOnlyNotes }, base);
+check("declaring only themes still switches the other kinds off", themeOnlyDefault.skills?.includes("!skills/**") === true, themeOnlyDefault.skills);
+check("every collapsed kind is named", themeOnlyNotes.filter((note) => note.includes("starts from nothing")).length === 3, themeOnlyNotes);
+check("a collapsed kind reports what it costs", themeOnlyNotes.some((note) => /skills starts from nothing: 0 of [1-9][0-9]* auto-discovered skills/.test(note)), themeOnlyNotes);
+
+// The other half of the same hole: a base snapshot captured from a filtered settings.json denies
+// the whole auto-discovered tree to every profile that inherits it.
+const pollutedBase: ManagedSettings = { ...base, skills: ["!skills/**"] };
+const pollutedNotes: string[] = [];
+buildProfileSettings(pollutedBase, {}, { ...whitelistOptions, profileName: "default", notes: pollutedNotes }, pollutedBase);
+check("a base that denies every skill is reported", pollutedNotes.some((note) => /base snapshot loads 0 of [1-9][0-9]* auto-discovered skills/.test(note)), pollutedNotes);
+
+// An empty whitelist the user wrote is intent, not a surprise, so zen is not nagged about it.
+const zenNotes: string[] = [];
+buildProfileSettings(base, resolveProfile("zen", profiles).profile, { ...whitelistOptions, profileName: "zen", notes: zenNotes }, base);
+check("an explicit empty whitelist is not reported as a collapse", !zenNotes.some((note) => note.includes("starts from nothing")), zenNotes);
+
+// Candidates written out rather than discovered, so the counts do not depend on what this
+// machine happens to have in ~/.agents/skills.
+const coverageCandidates: ResourceCandidate[] = [
+  { kind: "extensions", rel: "extensions/review.ts" },
+  { kind: "extensions", rel: "extensions/pi-lens-tools.ts" },
+  { kind: "skills", rel: "skills/novel-writer" },
+  { kind: "skills", rel: "skills/archive" },
+  { kind: "prompts", rel: "prompts/notes.md" },
+];
+const coverage = describeResourceCoverage({ skills: ["!skills/**", "+skills/novel-writer"] }, coverageCandidates);
+const skillsCoverage = coverage.find((entry) => entry.kind === "skills");
+eq("coverage counts what a filter leaves enabled", [skillsCoverage?.discovered, skillsCoverage?.enabled], [2, 1]);
+check("coverage lines skip kinds with nothing discovered", coverageLines(coverage).length === 3 && !coverageLines(coverage).some((line) => line.startsWith("themes")), coverageLines(coverage));
+check("a kind with nothing enabled says so in its line", coverageLines(coverage).some((line) => line.startsWith("prompts:") && line.includes("(none will load)") === false), coverageLines(coverage));
+
+const emptyRefresh = planRefresh({}, { theme: "dracula" });
+check("refresh refuses to capture a settings.json it could not read", emptyRefresh.settings === undefined && emptyRefresh.error?.includes("nothing to capture") === true, emptyRefresh);
+check("and reports what the base snapshot still holds", emptyRefresh.error?.includes("1 keys") === true, emptyRefresh.error);
+eq("refresh captures any settings content it can read", planRefresh({ theme: "dracula" }, {}).settings, { theme: "dracula" });
+
 rmSync(fixtureDir, { recursive: true, force: true });
 
 const modelProfile = buildProfileSettings(base, { model: "anthropic/claude-sonnet-4-5" }, { settingsBaseDir: agentDir, packageRoot }, base);

@@ -49,12 +49,12 @@ pi install ./pi-switch-profile
 | `/switch list` | 同 `/switch` |
 | `/switch show <profile>` | 显示解析后的配置档以及与当前配置的差异，不做任何修改 |
 | `/switch save <profile>` | 把当前配置捕获为一个新的配置档 |
-| `/switch refresh` | 从 `settings.json` 重新捕获基线快照（手动安装某个包之后建议执行） |
+| `/switch refresh` | 从 `settings.json` 重新捕获基线快照（手动安装某个包之后建议执行），并报告该快照能加载什么 |
 | `/switch restore` | 撤销上一次切换（记录在 `~/.pi/agent/pi-switch-undo.json`） |
 | `/switch install <目标> [--only <配置档>] [--kind <种类>]` | 装一个包，或把某个资源改成只有指定配置档能加载 |
 | `/switch revert-session <start\|end\|off\|status>` | 会话何时回到默认配置（默认 `start`） |
 | `/switch delete <profile>` | 删除一个配置档 |
-| `/switch doctor` | 显示当前会话真实状态：模型、思考等级、激活与已配置的工具，以及设置是否与当前配置档一致 |
+| `/switch doctor` | 显示当前会话真实状态：模型、思考等级、激活与已配置的工具、自动发现资源有多少被启用，以及设置是否与当前配置档一致 |
 | `/switch help` | 列出全部子命令 |
 
 配置档名称也是命令参数，输入 `/switch ` 后按 Tab 即可补全。
@@ -118,7 +118,15 @@ pi install ./pi-switch-profile
 也一律关掉——所以配置档写的是你要什么，而不是要排除什么。
 
 两个配置档是例外，因为它们的意思是“你有的全部”：`base`，以及没有声明任何资源覆盖项的 `default`。
-这就是 `/switch default` 仍然会把所有东西打开的原因。
+这就是 `/switch default` 仍然会把所有东西打开的原因。只要在 `default` 上声明任意一个资源键——
+即使是 `"themes": []`（主题本身主要由 `theme` 决定）——它就不再属于这一对，而是像其他配置档一样
+从“空”开始。
+
+因为“没提到就关掉”在会话里没有技能之前是看不见的，所以各处报告都会说明代价：`/switch <配置档>`、
+`/switch show <配置档>`、`/switch list` 以及切换摘要都会为每个被关掉的类别记一条注记——
+*配置档 "default" 只声明了 themes，因此 skills 从空开始：0/35 个自动发现的技能会被加载*——
+`/switch doctor` 则在 `Auto-discovered resources:` 下给出当前会话的真实计数。配置档自己写明为 `[]`
+的类别是有意为之，不会被当作意外报告。
 
 - 匹配的对象是 pi 会自动发现的资源：`~/.pi/agent/extensions|skills|prompts|themes`、`~/.agents/skills`，
   以及项目的 `.pi/` 对应目录。技能按目录名匹配（`novel-writer`），文件按名称或路径匹配。
@@ -192,7 +200,7 @@ pi 自己的 `pi install` 只认一组固定的选项（`-l`、`-a`、`-na`、`-
 `base` 是每个配置档叠加其上的 `settings.json` 快照。请在没有配置档生效时捕获它：
 
 - `/switch save my-setup` 把当前配置记录成一个可以返回的配置档。配置档名称必须能作为 `/switch <name>` 输入，因此 `base` 以及子命令名（`list`、`show`、`save`、`delete`、`refresh`、`restore`、`install`、`revert-session`、`doctor`、`help`）是保留的。
-- `/switch refresh` 重新读取 `settings.json` 并更新 `base`。当你希望“启用状态”的快照跟随 `pi config` 的当前结果时执行一次。
+- `/switch refresh` 重新读取 `settings.json` 并更新 `base`。当你希望“启用状态”的快照跟随 `pi config` 的当前结果时执行一次。它会报告新快照能加载什么（`skills: 35 of 35 auto-discovered enabled`），并在某个类别是 0/N 时警告：在带过滤的配置档生效时刷新，等于把那个配置档的过滤写进基线，所以应先写成你要的设置，再刷新。`settings.json` 缺失、为空或不是合法 JSON 时会被拒绝——否则会用空快照替换真实快照，却仍然报告成功。
 
 ### 切换时写入的是什么
 
@@ -236,7 +244,7 @@ npm run test:live            # 实跑冒烟测试：真实 pi 的 RPC 模式，z
 npm run check                # 类型检查
 ```
 
-`selftest.ts` 用 `node --experimental-strip-types` 直接导入 `extensions/switch.ts`，因此不需要 pi 运行时：扩展只导入 pi 的类型。`npm run check` 通过 `tsconfig.json` 的 `paths` 解析这些类型，它们指向已安装的 pi 版本（`~/.pi/agent/install/releases/<version>/node_modules/...`）——pi 会把这些包提供给扩展，所以它们列在 `peerDependencies`，故意不写进 `dependencies`。
+`selftest.ts` 用 `node --experimental-strip-types` 直接导入 `extensions/switch.ts`，因此不需要 pi 运行时：扩展只导入 pi 的类型。这些类型来自你实际运行的那个 pi：`@earendil-works/pi-coding-agent` 列在 dev 依赖里，同时候 `npm run check` 会用 `scripts/sync-tsconfig.mjs` 生成 `tsconfig.generated.json`，指向 `~/.pi/agent/install/releases/` 下最新的版本安装，这样在任何一台机器上都能检查，而不是把某一台机器的绝对路径写死在 `tsconfig.json` 里。对使用者而言它们仍然是 `peerDependencies`——pi 会把这些包提供给扩展——并故意不写进 `dependencies`。
 
 `scripts/live-test.mjs` 会把本包安装进已备份的 `~/.pi/agent/settings.json`，启动真实 pi（RPC 模式），切到 `zen`，检查文件与 reload 后的会话（注册的命令、激活的工具、被禁用包的工具是否消失），并跑一遍 save/list/delete/refresh/restore，最后把原始设置和原始配置档存储写回。
 
